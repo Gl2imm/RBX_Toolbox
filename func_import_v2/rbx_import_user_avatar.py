@@ -387,6 +387,47 @@ def _ensure_obj_mtllib(obj_text, mtl_name):
     return "\n".join(lines) + "\n"
 
 
+def _auth_headers(context):
+    """Renewed OAuth Bearer headers. Returns (headers, error)."""
+    from . import func_rbx_other
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    try:
+        access_token = loop.run_until_complete(func_rbx_other.renew_token(context))
+    except Exception as e:
+        return None, f"Auth error: {e}"
+    return {"Authorization": f"Bearer {access_token}"}, None
+
+
+def import_discovered_user_avatar(context):
+    """Import the avatar of the user found by Asset Discovery (a profile link).
+
+    Same flow as Import My Avatar, for any user. Returns error string or None.
+    """
+    from . import func_rbx_other, func_blndr_api
+    importlib.reload(func_rbx_other)
+    importlib.reload(func_blndr_api)
+
+    items = (glob_vars.discovered_items_data or {}).get("User Avatar") or []
+    if not items:
+        return "No user avatar discovered."
+    rbx_user_id, rbx_user_name = items[0]["id"], items[0]["name"]
+
+    headers, error = _auth_headers(context)
+    if error:
+        return error
+
+    user_name_clean = func_rbx_other.replace_restricted_char(rbx_user_name) or f"user_{rbx_user_id}"
+    glob_vars.rbx_user_name_clean = user_name_clean
+    return import_user_avatar(
+        context, rbx_user_id, user_name_clean, headers,
+        separate=getattr(context.scene.rbx_prefs, "rbx_avatar_separate_by_material", False),
+    )
+
+
 #############################################
 ##### Operator ###############################
 #############################################

@@ -57,8 +57,8 @@ def _cframe_to_pos_quat(cframe: dict):
     if rot[0] == "matrix":
         matrix = rot[1]
     elif rot[0] == "special":
-        # Convert Euler angles (Y,X,Z degrees) to rotation matrix
-        yd, xd, zd = rot[1]
+        # Euler angles (X, Y, Z degrees, see rbxm_reader.CFRAME_SPECIAL_ROTATIONS)
+        xd, yd, zd = rot[1]
         yr, xr, zr = math.radians(yd), math.radians(xd), math.radians(zd)
         cy, sy = math.cos(yr), math.sin(yr)
         cx, sx = math.cos(xr), math.sin(xr)

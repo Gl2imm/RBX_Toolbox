@@ -21,6 +21,7 @@ else:
 ## Toolbox vars ##
 lts_ver = None
 lts_title = None
+lts_zip_url = None   # download URL of the .zip attached to the latest release
 
 
 ## Tests
@@ -129,6 +130,7 @@ rbx_anims_fldr = "anims"
 rbx_aepbr_collection = "AEPBR (Main Preset)"
 aepbr_lts_ver = None
 aepbr_lts_title = None
+aepbr_lts_zip_url = None
 
 
 

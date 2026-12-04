@@ -40,13 +40,17 @@ def blender_api_add_meshes_as_obj(bundle_own_folder, mesh_part, mesh_data, cfram
     bpy.data.objects[rbx_obj.name].select_set(True)
     bpy.context.view_layer.objects.active = bpy.data.objects[rbx_obj.name]
 
-    # Apply Scale if provided (e.g. SpecialMesh)
+    # Apply Scale if provided (SpecialMesh.Scale, or MeshPart Size / InitialSize).
+    # Baked into the mesh data (which is in Roblox local axes) rather than set as
+    # object scale: the matrix_world assignment below resets object scale to 1.
+    # Done before the pivot shift, since PivotOffset is in the scaled part space.
     if special_mesh_scale:
         try:
-             # SpecialMesh.Scale comes as a tuple (x, y, z) from rbxm reader
-             rbx_obj.scale = (special_mesh_scale[0], special_mesh_scale[1], special_mesh_scale[2])
+            sx, sy, sz = (float(special_mesh_scale[0]), float(special_mesh_scale[1]), float(special_mesh_scale[2]))
+            if (sx, sy, sz) != (1.0, 1.0, 1.0):
+                rbx_obj.data.transform(Matrix.Diagonal((sx, sy, sz, 1.0)))
         except Exception as e:
-             print(f"Error applying special mesh scale: {e}")
+             print(f"Error applying mesh scale: {e}")
 
     # Standard Matrix Logic for CFrame / Pivot
     if cframe and part_cframe_pivot:
@@ -167,30 +171,72 @@ def blender_api_add_ver_col(rbx_obj, mesh_data):
 
 
 
-def blender_api_create_collection(name, parent_name=None):
-	""" Create or get a collection by name."""
-	# Get or create the collection
-	if name in bpy.data.collections:
-		coll = bpy.data.collections[name]
-	else:
-		coll = bpy.data.collections.new(name)
-	
-	# Find parent collection
+def _collection_base_name(name):
+	"""'Body Parts.001' -> 'Body Parts' (strip Blender's duplicate-name suffix)."""
+	import re
+	return re.sub(r"\.\d{3,}$", "", name)
+
+
+def _child_collection(parent, name):
+	"""Direct child of `parent` called `name` (or a Blender-suffixed copy of it)."""
+	for child in parent.children:
+		if child.name == name:
+			return child
+	for child in parent.children:
+		if _collection_base_name(child.name) == name:
+			return child
+	return None
+
+
+def _resolve_parent_collection(parent_name):
+	"""Find the parent collection, preferring the model currently being imported.
+
+	Collection names are global in Blender, so a plain name lookup could hand back
+	another model's "Body Parts" / "Accessories" and mix two models together.
+	"""
+	root = bpy.context.scene.collection
 	if parent_name is None:
-		parent = bpy.context.scene.collection
-	else:
-		parent = bpy.data.collections.get(parent_name)
-		if parent is None:
-			# auto-create parent if it doesn't exist
-			parent = bpy.data.collections.new(parent_name)
-			bpy.context.scene.collection.children.link(parent)
-	
-	# Link collection to parent if not already linked
-	if coll.name not in parent.children:
-		try:
-			parent.children.link(coll)
-		except RuntimeError:
-			pass
+		return root
+
+	# Tree of the model being imported (top-level collection named after it)
+	from .. import glob_vars
+	from . import func_rbx_other
+	asset_name = func_rbx_other.replace_restricted_char(getattr(glob_vars, "rbx_asset_name", None) or "")
+	asset_top = _child_collection(root, asset_name) if asset_name else None
+	scope = [asset_top, *asset_top.children_recursive] if asset_top else []
+
+	for match in (
+		lambda c: c.name == parent_name,
+		lambda c: _collection_base_name(c.name) == parent_name,
+	):
+		for coll in scope:
+			if match(coll):
+				return coll
+		for coll in root.children:  # top-level (model) collections
+			if match(coll):
+				return coll
+
+	parent = bpy.data.collections.get(parent_name)
+	if parent is None:
+		# auto-create parent if it doesn't exist
+		parent = bpy.data.collections.new(parent_name)
+		root.children.link(parent)
+	return parent
+
+
+def blender_api_create_collection(name, parent_name=None):
+	"""Get the collection `name` inside `parent_name`, creating it if missing.
+
+	Looked up inside the parent, not globally: a second model gets its own
+	"Body Parts", "Accessories", ... (Blender names them "Body Parts.001") instead
+	of sharing the first model's, while re-importing the same model reuses its own.
+	"""
+	parent = _resolve_parent_collection(parent_name)
+
+	coll = _child_collection(parent, name)
+	if coll is None:
+		coll = bpy.data.collections.new(name)
+		parent.children.link(coll)
 
 	# Set it as the active collection so new objects go inside
 	def find_layer_collection(layer_collection, coll_name):

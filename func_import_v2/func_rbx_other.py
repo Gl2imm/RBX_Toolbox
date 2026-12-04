@@ -151,6 +151,17 @@ def save_to_file(file, data):
 
 
 ##### Extract ID #####
+def item_field_extract_user_id(rbx_item_field_entry):
+	"""User id from a Roblox profile link, else None.
+
+	Accepts e.g. https://www.roblox.com/users/1/profile, roblox.com/users/1,
+	and language-prefixed links like https://www.roblox.com/de/users/1/profile.
+	"""
+	import re
+	match = re.search(r"roblox\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?users/(\d+)", (rbx_item_field_entry or "").strip(), re.IGNORECASE)
+	return int(match.group(1)) if match else None
+
+
 def item_field_extract_id(rbx_item_field_entry):
 	dprint("rbx_item_field_entry: ", rbx_item_field_entry)
 	rbx_asset_id = None

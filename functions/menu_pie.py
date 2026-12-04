@@ -5,20 +5,48 @@ from .. import glob_vars
 
 
 #### RBX PIE MENU ####
+# 'Window' covers every editor; the mode keymaps are needed because in those modes Blender checks
+# the mode keymap first (e.g. Edit Mode: Y = Split would win over a 'Window' shortcut).
+PIE_KEYMAPS = (
+    'Window', 'Object Mode', 'Mesh', 'Curve', 'Curves', 'Armature', 'Pose', 'Lattice', 'Metaball',
+    'Font', 'Sculpt', 'Vertex Paint', 'Weight Paint', 'Image Paint',
+)
+_SYNC_ATTRS = ("type", "value", "any", "shift", "ctrl", "alt", "oskey", "key_modifier", "active")
+
+
 def find_user_keyconfig(key):
+    """The user-editable copy of one of our keymap items (falls back to the addon item)."""
     km, kmi = glob_vars.addon_keymaps[key]
-    for item in bpy.context.window_manager.keyconfigs.user.keymaps[km.name].keymap_items:
-        found_item = False
-        if kmi.idname == item.idname:
-            found_item = True
-            for name in dir(kmi.properties):
-                if not name in ["bl_rna", "rna_type"] and not name[0] == "_":
-                    if not kmi.properties[name] == item.properties[name]:
-                        found_item = False
-        if found_item:
-            return item
-    print(f"Couldn't find keymap item for {key}, using addon keymap instead. This won't be saved across sessions!")
+    user_km = bpy.context.window_manager.keyconfigs.user.keymaps.get(km.name)
+    if user_km is not None:
+        for item in user_km.keymap_items:
+            # Compare only what identifies our item. Reading item.properties[...] for a property
+            # that was never set raises in Blender 4+/5 (the old "Shortcut not found" cause).
+            if (item.idname == kmi.idname
+                    and getattr(item.properties, "name", None) == getattr(kmi.properties, "name", None)):
+                return item
     return kmi
+
+
+def sync_pie_shortcuts():
+    """Copy the shortcut set on the 'Window' item to the per-mode copies."""
+    try:
+        master = find_user_keyconfig('F85A6')
+    except KeyError:
+        return
+    for key in list(glob_vars.addon_keymaps):
+        if not key.startswith('F85A6_'):
+            continue
+        try:
+            item = find_user_keyconfig(key)
+        except KeyError:
+            continue
+        for attr in _SYNC_ATTRS:
+            try:
+                if getattr(item, attr) != getattr(master, attr):
+                    setattr(item, attr, getattr(master, attr))
+            except (AttributeError, TypeError, ValueError):
+                pass
 
 
 #### MAIN MENU ####
@@ -32,7 +60,11 @@ class RBX_MT_MENU(bpy.types.Menu):
 
     def draw(self, context):
         layout = self.layout.menu_pie()
-        op = layout.prop(bpy.context.space_data.overlay, 'show_face_orientation', text='Show Face Orientation', icon='NORMALS_FACE') 
+        space = context.space_data
+        if space is not None and space.type == 'VIEW_3D':
+            layout.prop(space.overlay, 'show_face_orientation', text='Show Face Orientation', icon='NORMALS_FACE')
+        else:
+            layout.separator()  # keep the other items in their usual pie slots
         layout.menu('RBX_MT_MENU3', text='Set Origin', icon='LAYER_ACTIVE')
         layout.menu('RBX_MT_MENU2', text='Recalculate Normals', icon='FACESEL')
         layout.menu('RBX_MT_MENU4', text='Shading', icon='SHADING_TEXTURE')

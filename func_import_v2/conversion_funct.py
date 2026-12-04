@@ -29,9 +29,10 @@ def cframe_get_components(cframe):
 		if rot_type == "matrix":
 			return (*pos, *rot_data)
 		elif rot_type == "special":
-			# Convert Euler angles (Y,X,Z degrees) to rotation matrix, then return 12-tuple
+			# Euler angles (X, Y, Z degrees, see rbxm_reader.CFRAME_SPECIAL_ROTATIONS),
+			# combined as Ry * Rx * Rz. Then return 12-tuple.
 			import math
-			yd, xd, zd = rot_data
+			xd, yd, zd = rot_data
 			yr, xr, zr = math.radians(yd), math.radians(xd), math.radians(zd)
 			cy, sy = math.cos(yr), math.sin(yr)
 			cx, sx = math.cos(xr), math.sin(xr)
@@ -61,16 +62,16 @@ def cframe_to_blender_matrix(cframe):
 			raise ValueError("CFrame must have exactly 12 components")
 		px, py, pz, r00, r01, r02, r10, r11, r12, r20, r21, r22 = cframe
 	elif isinstance(cframe, dict):
-		# rbxm_reader dict format: {"position": (x,y,z), "rotation": ("matrix", (r00..r22)) or ("special", (y,x,z) degrees)}
+		# rbxm_reader dict format: {"position": (x,y,z), "rotation": ("matrix", (r00..r22)) or ("special", (x,y,z) degrees)}
 		pos = cframe.get("position", (0, 0, 0))
 		px, py, pz = pos
 		rot_type, rot_data = cframe.get("rotation", ("matrix", (1,0,0, 0,1,0, 0,0,1)))
 		if rot_type == "matrix":
 			r00, r01, r02, r10, r11, r12, r20, r21, r22 = rot_data
 		elif rot_type == "special":
-			# rot_data is (Y, X, Z) Euler angles in degrees — convert to rotation matrix
+			# rot_data is (X, Y, Z) Euler angles in degrees (see rbxm_reader.CFRAME_SPECIAL_ROTATIONS)
 			import math
-			yd, xd, zd = rot_data
+			xd, yd, zd = rot_data
 			yr, xr, zr = math.radians(yd), math.radians(xd), math.radians(zd)
 			# Rotation order: Y * X * Z (Roblox convention)
 			cy, sy = math.cos(yr), math.sin(yr)

@@ -47,6 +47,12 @@ def ensure_local_asset(asset_id, headers, rbx_tmp_rbxm_filepath, func_rbx_cloud_
     """
     rbx_tmp_rbxm_file = os.path.join(rbx_tmp_rbxm_filepath, str(asset_id) + ".rbxm")
 
+    # Download once per Download button press: the location fix reads the body and
+    # head before the categories run, and the Armature step reads them again.
+    from . import rbx_import_location_fix as location_fix
+    if location_fix.was_fetched(asset_id, RobloxAssetFormat, rbx_tmp_rbxm_file):
+        return True
+
     # Always download to ensure freshness (matching previous behavior)
     # But now we do it ONCE here.
     asset_data, rbx_imp_error = func_rbx_cloud_api.get_asset_data(asset_id, headers, RobloxAssetFormat=RobloxAssetFormat)
@@ -81,7 +87,8 @@ def ensure_local_asset(asset_id, headers, rbx_tmp_rbxm_filepath, func_rbx_cloud_
         dprint(f"Error saving RBXM {asset_id}: {e}")
         glob_vars.rbx_imp_error = f"Error saving RBXM {asset_id}: {e}"
         return False
-        
+
+    location_fix.mark_fetched(asset_id, RobloxAssetFormat)
     return True
 
 
@@ -108,36 +115,17 @@ def download_body_parts(context, category_name="Body Parts", download_all=False)
     # Preferences
     rbx_prefs = context.scene.rbx_prefs
     
-    selected_item_id = None
-    if category_name == "Dynamic Head":
-        selected_item_id = rbx_prefs.rbx_enum_dynamic_head
-    elif category_name == "Accessory":
-        selected_item_id = rbx_prefs.rbx_enum_accessory
-    elif category_name == "Layered Cloth":
-        selected_item_id = rbx_prefs.rbx_enum_layered_cloth
-    elif category_name == "Gear":
-        selected_item_id = rbx_prefs.rbx_enum_gear
-    elif category_name == "Face Parts":
-        selected_item_id = rbx_prefs.rbx_enum_face_parts
-    elif category_name == "Classics":
-        selected_item_id = rbx_prefs.rbx_enum_classics
-    elif category_name == "Armature":
-        selected_item_id = rbx_prefs.rbx_arma_enum
-    else:
-        selected_item_id = rbx_prefs.rbx_enum_body_parts
-    
+    from . import rbx_import_discovery
+
+    # Ids the user ticked in this category's list. Used by both the category's
+    # own Download button and "Download Everything" (download_all), so unticked
+    # items are always skipped.
+    ticked = set(rbx_import_discovery.ticked_ids(rbx_prefs, category_name))
+
     # Get Items
-    items_to_process = []
     all_imported_meshes = []
     all_items = glob_vars.discovered_items_data.get(category_name, [])
-
-    if download_all or selected_item_id == 'ALL':
-        items_to_process = all_items
-    else:
-        for item in all_items:
-            if str(item['id']) == selected_item_id:
-                items_to_process.append(item)
-                break
+    items_to_process = [item for item in all_items if str(item['id']) in ticked]
     
     if not items_to_process and category_name != "Armature":
         dprint(f"No items to process for {category_name}.")
@@ -256,72 +244,50 @@ def download_body_parts(context, category_name="Body Parts", download_all=False)
         }
     elif category_name == "Armature":
         # Armature Import Logic:
-        # Respect selected_item_id which now contains prefix "BODYPART_", "DYNHEAD_",
-        # "LAYEREDCLOTH_" or "FACEPART_" followed by the ID.
-        # If Logic fails or is generic, fallback (though new props.py logic shouldn't fail).
-        
-        target_id_str = str(selected_item_id)
-        dprint(f"Processing Armature Import for Target: {target_id_str}")
-        
-        # Determine strict category and ID
-        strict_cat = None
-        strict_id = None
-        
-        if target_id_str.startswith("BODYPART_"):
-            strict_cat = "Body Parts"
-            strict_id = int(target_id_str.split("_", 1)[1])
-        elif target_id_str.startswith("DYNHEAD_"):
-            strict_cat = "Dynamic Head"
-            strict_id = int(target_id_str.split("_", 1)[1])
-        elif target_id_str.startswith("LAYEREDCLOTH_"):
-            strict_cat = "Layered Cloth"
-            strict_id = int(target_id_str.split("_", 1)[1])
-        elif target_id_str.startswith("FACEPART_"):
-            strict_cat = "Face Parts"
-            strict_id = int(target_id_str.split("_", 1)[1])
-        else:
-            # Fallback (old behavior or check all?)
-            # If user somehow selected something else or error.
-            # Let's assume aggregation if no prefix, but correct prop setup prevents this.
-            dprint(f"Warning: Armature selection '{target_id_str}' has no known prefix. Checking all...")
-            pass
+        # Every ticked source ("BODYPART_<bundleId>", "DYNHEAD_<id>",
+        # "LAYEREDCLOTH_<id>", "FACEPART_<id>") contributes its skinned bones to
+        # ONE armature, e.g. Body + Dynamic Head -> a single full character rig.
 
-        categories_to_scan = ["Body Parts", "Dynamic Head", "Layered Cloth"]
-        if strict_cat:
-            categories_to_scan = [strict_cat] # Optimize to scan only relevant
-            
+        sources = []  # [(category, id)], Body Parts first so it leads the rig
+        for prefix, src_cat in rbx_import_discovery.ARMATURE_SOURCE_PREFIXES.items():
+            for ident in ticked:
+                ident_prefix, _, raw_id = ident.partition("_")
+                if ident_prefix == prefix and raw_id.isdigit():
+                    sources.append((src_cat, int(raw_id)))
+
+        if not sources:
+            dprint("No armature sources ticked.")
+            return
+
         primary_asset_name = "R15_Character" # Default
-        found_target = False
+        asset_name = primary_asset_name
 
-        # Determine Suffix for Armature Name
-        # Instead of being empty, pass the category so it reads "Armature_{Name}_dynamic_head".
-        # Hoisted out of the scan loop: it only depends on strict_cat, and leaving it
-        # inside risked a NameError if the loop body never ran.
+        # Armature name suffix: a single non-body source reads
+        # "Armature_{Name}_dynamic_head"; a combined rig gets no suffix.
         armature_suffix = ""
-        if strict_cat and strict_cat != "Body Parts":
-            armature_suffix = strict_cat.lower().replace(" ", "_")
+        if len(sources) == 1 and sources[0][0] != "Body Parts":
+            armature_suffix = sources[0][0].lower().replace(" ", "_")
 
-        for cat in categories_to_scan:
+        processed_ids = set()
+        for cat, source_id in sources:
             if cat in glob_vars.discovered_items_data:
                 cat_items = glob_vars.discovered_items_data[cat]
 
                 for item in cat_items:
                     asset_id = item['id']
-                    
-                    # Filter: 
-                    # If this is "Body Parts", we want ALL items in the list (since they belong to the bundle).
-                    # The `strict_id` is the Bundle ID, which won't match the Part IDs.
-                    # So we skip the check for Body Parts.
-                    is_body_bundle = (cat == "Body Parts" and strict_cat == "Body Parts")
-                    
-                    if strict_id and not is_body_bundle and asset_id != strict_id:
+
+                    # Body Parts: the source id is the bundle id, which won't match
+                    # the part ids - every body part item belongs to the bundle.
+                    if cat != "Body Parts" and asset_id != source_id:
                         continue
-                        
+                    if asset_id in processed_ids:
+                        continue
+                    processed_ids.add(asset_id)
+
                     asset_name = item['name']
-                    # Set primary asset name if this is our target
+                    # Armature is named after the discovered bundle/asset
                     primary_asset_name = getattr(glob_vars, 'rbx_asset_name', asset_name)
-                    found_target = True
-                    
+
                     dprint(f"Processing bones for: {asset_name} ({asset_id})...")
                     
                     # Ensure Asset Local (Download if needed)
@@ -351,9 +317,6 @@ def download_body_parts(context, category_name="Body Parts", download_all=False)
                     
                     if mesh_results:
                         all_imported_meshes.extend(mesh_results)
-        
-        if not found_target and strict_id:
-            dprint(f"Error: Target Armature item {strict_id} not found in discovered data.")
 
         # After collecting all bones
         if all_imported_meshes:
@@ -361,12 +324,15 @@ def download_body_parts(context, category_name="Body Parts", download_all=False)
             from . import rbx_import_bones
             importlib.reload(rbx_import_bones)
             
+            from . import rbx_import_location_fix as location_fix
+
             # Pass the captured primary_asset_name
-            # Provide the newly separated Armature-specific 'At Origin' flag 
+            # Armature-specific 'At Origin' flag, unless it is built on a body:
+            # then it follows the body's option so it stays on the meshes.
             rbx_import_bones.import_bones(
-                all_imported_meshes, 
-                mesh_reader, funct, 
-                rbx_prefs.rbx_bndl_char_choice_armature_at_origin, 
+                all_imported_meshes,
+                mesh_reader, funct,
+                location_fix.effective_armature_at_origin(rbx_prefs.rbx_bndl_char_choice_armature_at_origin),
                 asset_name=primary_asset_name,
                 suffix=armature_suffix,
                 link_meshes=rbx_prefs.rbx_bndl_char_choice_armature_link_meshes
@@ -441,7 +407,10 @@ def download_body_parts(context, category_name="Body Parts", download_all=False)
         asset_own_folder = os.path.join(bundles_folder, target_folder_name)
         if not os.path.exists(asset_own_folder):
             os.makedirs(asset_own_folder)
-        
+
+        # Objects this item adds to the Spawn at Origin tracker (see below)
+        tracker_start = len(glob_vars.rbx_spawn_tracker)
+
         if prefs['add_meshes']:
             mesh_results = rbx_import_meshes.process_mesh_asset(
                 asset_id, asset_name, headers, prefs, 
@@ -457,7 +426,7 @@ def download_body_parts(context, category_name="Body Parts", download_all=False)
              # Clean name needed for arguments
              asset_clean_name = func_rbx_other.replace_restricted_char(asset_name)
              rbx_import_cages.download_and_apply_cages(
-                asset_id, asset_name, asset_own_folder, headers, 
+                asset_id, asset_name, asset_own_folder, headers,
                 asset_clean_name, rbx_tmp_rbxm_filepath, 
                 prefs['at_origin'], prefs['add_ver_col'],
                 mesh_reader, funct, [],
@@ -476,6 +445,11 @@ def download_body_parts(context, category_name="Body Parts", download_all=False)
                 func_rbx_cloud_api, func_rbx_other, func_blndr_api,
                 skip_download=True, is_layered_clothing=is_layered_clothing, is_face_parts=is_face_parts
             )
+
+        # Remember which objects this item spawned, so Spawn at Origin moves each
+        # item on its own (see rbx_import_location_fix.spawn_at_origin).
+        from . import rbx_import_location_fix as location_fix
+        location_fix.mark_group(asset_id, glob_vars.rbx_spawn_tracker[tracker_start:])
 
     # 4. Process Bones (Armature) - REMOVED
     # if prefs.get('add_bones') and all_imported_meshes:
@@ -730,17 +704,13 @@ def download_model(context, download_all=False):
         dprint("No Model items found in discovered data.")
         return
 
-    # Filter if not downloading all
-    if not download_all:
-        selected = rbx_prefs.rbx_enum_models
-        if selected == "ALL":
-            items_to_process = items
-        elif selected == "NONE":
-            return
-        else:
-            items_to_process = [i for i in items if str(i['id']) == selected]
-    else:
-        items_to_process = items
+    # Only ticked models, for both the Models button and "Download Everything"
+    from . import rbx_import_discovery
+    ticked = set(rbx_import_discovery.ticked_ids(rbx_prefs, "Models"))
+    items_to_process = [i for i in items if str(i['id']) in ticked]
+    if not items_to_process:
+        dprint("No Model items ticked.")
+        return
 
     # Determine tmp path — nest under the main discovered item name
     main_item_name = func_rbx_other.replace_restricted_char(
@@ -851,6 +821,15 @@ def execute_global_spawn_tracker():
             except ReferenceError:
                 pass
                 
+        # Each item on its own: body items by the fixed root offset (same on every
+        # press, so separately downloaded parts still line up), other items
+        # centred individually. False = fall back to the old group snap below.
+        from . import rbx_import_location_fix as location_fix
+        if valid_objs and location_fix.spawn_at_origin(valid_objs):
+            dprint("Moved tracked objects to the origin per item.")
+            bpy.ops.object.select_all(action='DESELECT')
+            valid_objs = []
+
         if valid_objs:
             bpy.context.view_layer.objects.active = valid_objs[0]
             bpy.context.scene.cursor.location = (0, 0, 0)

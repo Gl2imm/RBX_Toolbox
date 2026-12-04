@@ -4,7 +4,13 @@ from .. import glob_vars
 
 
 
-######### Other Functions ###########    
+######### Other Functions ###########
+# Pie actions that only work in Object Mode, and the normals actions that run through Edit Mode.
+# Called from any mode, they switch to Object Mode first and restore the user's mode afterwards.
+_OBJECT_MODE_ACTIONS = {'orig_to_geo', 'orig_to_3d', 'shd_flat', 'shd_smooth', 'shd_aut_smooth'}
+_NORMALS_ACTIONS = {'pie_inside', 'pie_outside', 'pie_flip', 'pie_inside_all', 'pie_outside_all', 'pie_flip_all'}
+
+
 class RBX_BUTTON_OF(bpy.types.Operator):
     bl_label = "RBX_BUTTON_OF"
     bl_idname = "object.rbx_button_of"
@@ -12,6 +18,29 @@ class RBX_BUTTON_OF(bpy.types.Operator):
     rbx_of : bpy.props.StringProperty(name= "Added") # type: ignore
 
     def execute(self, context):
+        obj = context.active_object
+        restore = None
+        needs_switch = (
+            obj is not None and obj.mode != 'OBJECT'
+            and (self.rbx_of in _OBJECT_MODE_ACTIONS
+                 or (self.rbx_of in _NORMALS_ACTIONS and not (obj.mode == 'EDIT' and obj.type == 'MESH'))))
+        if needs_switch:
+            restore = obj.mode
+            try:
+                bpy.ops.object.mode_set(mode='OBJECT')
+            except RuntimeError as e:
+                self.report({'ERROR'}, f"Could not switch to Object Mode: {e}")
+                return {'CANCELLED'}
+        try:
+            return self._run(context)
+        finally:
+            if restore and context.active_object is obj:
+                try:
+                    bpy.ops.object.mode_set(mode=restore)
+                except RuntimeError:
+                    pass
+
+    def _run(self, context):
         scene = context.scene
         rbx_prefs = scene.rbx_prefs
         rbx_of = self.rbx_of

@@ -128,9 +128,36 @@ def _is_rig_spawned():
     return _get_spawned_armature() is not None
 
 
+def _remove_skinned_anim(armature):
+    """Skinned rigs: drop the baked Roblox animation and return to rest pose."""
+    try:
+        bpy.ops.screen.animation_cancel(restore_frame=False)
+    except RuntimeError:
+        pass
+    if armature.animation_data:
+        armature.animation_data.action = None
+    # Our baked actions ("RBX_LC_*"): remove once no object uses them. An open
+    # Dope Sheet / Action Editor can still hold a user, so don't rely on users == 0.
+    in_use = {o.animation_data.action for o in bpy.data.objects
+              if o.animation_data and o.animation_data.action}
+    for act in [a for a in bpy.data.actions if a.name.startswith("RBX_LC_") and a not in in_use]:
+        bpy.data.actions.remove(act)
+    for pb in armature.pose.bones:
+        pb.location = (0, 0, 0)
+        pb.rotation_quaternion = (1, 0, 0, 0)
+        pb.rotation_euler = (0, 0, 0)
+        pb.scale = (1, 1, 1)
+    _LC_Anim_V2_Globals.importedAction = None
+    _LC_Anim_V2_Globals.currentAnim = ""
+    _LC_Anim_V2_Globals.animationIsPlaying = False
+
+
 def _remove_existing_anim(armature):
     """Remove constraints and imported animation armature from the rig."""
     if armature is None:
+        return
+    if _is_skinned(armature):
+        _remove_skinned_anim(armature)
         return
 
     # Stop any active playback first
@@ -228,7 +255,13 @@ RIG_MAP = {
     #"OP3": "Plushie Template",        # Rig 3 (add when ready)
     #"OP4": "Multirig",               # Rig 4 (add when ready)
     #"OP5": "Multirig_faceless",      # Rig 5 (add when ready)
+    "OP6": "Default Mannequin Skinned Rig",   # skinned: see func_lc_skinned_anim / func_lc_skinned_fit
 }
+
+
+def _is_skinned(armature):
+    """Skinned test rigs play Roblox animations and fit clothing through a cage."""
+    return armature is not None and bool(armature.get("rbx_skinned_rig"))
 
 
 # ══════════════════════════ OPERATORS ══════════════════════════════
@@ -396,6 +429,28 @@ class RBX_OT_LC_ANIM_V2(bpy.types.Operator):
                 if mod.type == 'ARMATURE' and mod.object == src_armature:
                     mod.object = spawned_armature
 
+        # Skinned rig: fit the clothing onto the body through the rig's cage, live
+        # (edits to the original clothing show up immediately; no bind).
+        if _is_skinned(spawned_armature):
+            from . import func_lc_skinned_fit
+            cage = next((o for o in anim_collection.all_objects if o.get("rbx_lc_fit_cage")), None)
+            if cage is None:
+                self.report({'WARNING'}, "Skinned rig has no fit cage; clothing follows the bones only.")
+            else:
+                cage.hide_set(True)
+                for _child, dup in linked_dups:
+                    func_lc_skinned_fit.add_live_fit(dup, cage)
+            # The copies are placed from the item's ARMATURE; an item moved away
+            # from its armature lands off the body and gets fitted to the wrong spot.
+            if src_ref_bone and spawned_ref_bone:
+                off_items = []
+                for child, _dup in linked_dups:
+                    center = sum((child.matrix_world @ mathutils.Vector(c) for c in child.bound_box), mathutils.Vector()) / 8
+                    if abs(center.x - src_ref.x) > 0.5:
+                        off_items.append(child.name)
+                if off_items:
+                    self.report({'WARNING'}, "Not on its armature (move it back for a correct fit): " + ", ".join(off_items))
+
         if bpy.context.active_object and bpy.context.active_object.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
 
@@ -426,6 +481,9 @@ class RBX_OT_LC_ANIM_V2_ADD_ANIM(bpy.types.Operator):
 
         # Remove any existing animation first
         _remove_existing_anim(spawned_armature)
+
+        if _is_skinned(spawned_armature):
+            return self._add_skinned(context, spawned_armature)
 
         bones_down = _check_bone_direction(spawned_armature)
         fbx_path, frame_start, frame_end = _get_anim_fbx_path(self.anim_type, bones_down)
@@ -478,6 +536,29 @@ class RBX_OT_LC_ANIM_V2_ADD_ANIM(bpy.types.Operator):
             self.report({'WARNING'}, "Animation FBX did not contain an armature.")
 
         bpy.ops.object.select_all(action='DESELECT')
+        return {'FINISHED'}
+
+    def _add_skinned(self, context, armature):
+        """Skinned rig: bake the bundled Roblox animation (anims/skinned) onto it."""
+        from . import func_lc_skinned_anim
+        scene = context.scene
+        if _LC_Anim_V2_Globals.originalStart is None:
+            _LC_Anim_V2_Globals.originalStart = scene.frame_start
+            _LC_Anim_V2_Globals.originalEnd = scene.frame_end
+            _LC_Anim_V2_Globals.originalFps = scene.render.fps
+
+        anim, error = func_lc_skinned_anim.load_bundled_animation(self.anim_type)
+        if error:
+            self.report({'WARNING'}, error)
+            return {'CANCELLED'}
+        # Bake at the original frame rate: the speed buttons change scene fps.
+        base_fps = _LC_Anim_V2_Globals.originalFps or scene.render.fps
+        action = func_lc_skinned_anim.apply_to_skinned_rig(
+            armature, anim, action_name=f"RBX_LC_{self.anim_type.capitalize()}", fps=base_fps)
+        _LC_Anim_V2_Globals.importedAction = action
+        _LC_Anim_V2_Globals.currentAnim = self.anim_type
+        scene.frame_current = scene.frame_start
+        self.report({'INFO'}, f"{self.anim_type} animation added.")
         return {'FINISHED'}
 
 
@@ -614,7 +695,10 @@ class RBX_OT_lc_anim_test_info_popup(bpy.types.Operator):
         
         box = layout.box()
         col = box.column(align=True)
-        col.label(text="1. Test is only implemented for Blocky and Woman avatars.")
+        col.label(text="1. Test is only implemented for Blocky, Woman and Default Mannequin (Skinned).")
+        col.separator()
+        col.label(text="   Default Mannequin (Skinned) plays Roblox's own animations and fits the")
+        col.label(text="   clothing onto its body live: edits to your item show up on the test model.")
         col.separator()
         
         col.label(text="2. If you need to test with custom animations:")

@@ -195,6 +195,31 @@ def get_asset_and_bundle_img_url(rbx_asset_id, rbx_is_bundle):
 	return rbx_asset_img_url, rbx_asset_error
 
 
+### User (profile link) lookups
+def get_user_data(rbx_user_id):
+	"""Public user info. Returns (name, display_name, error)."""
+	try:
+		response = requests.get(f"https://users.roblox.com/v1/users/{rbx_user_id}", timeout=15)
+	except Exception as e:
+		return None, None, f"Connection Error: {e}"
+	if response.status_code == 200:
+		data = response.json()
+		return data.get("name"), data.get("displayName"), None
+	if response.status_code == 404:
+		return None, None, f"User {rbx_user_id} not found"
+	return None, None, f"{response.status_code}: Error getting user info"
+
+
+def get_user_avatar_img_url(rbx_user_id):
+	"""Full-body avatar thumbnail URL for the discovery preview. Returns (url, error)."""
+	url = (f"https://thumbnails.roblox.com/v1/users/avatar?userIds={rbx_user_id}"
+		   f"&size=150x150&format=Png&isCircular=false")
+	data, error = check_thumbnail_api_state(url, "Avatar")
+	if error:
+		return None, error
+	return data.get("imageUrl") or data.get("data", [{}])[0].get("imageUrl"), None
+
+
 ### Get Accessory Preview Image
 def get_asset_and_bundle_img(rbx_asset_img_url):
 	rbx_asset_error = None

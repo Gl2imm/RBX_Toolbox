@@ -19,17 +19,220 @@ dprint = lambda *args, **kwargs: print(*args, **kwargs) if DEBUG else None
 
 
 category_checkboxes = {
-    "Body Parts": ["rbx_enum_body_parts"],
+    "Body Parts": [],
     "Accessory": [],
-    "Dynamic Head": ["rbx_enum_dynamic_head"],
-    "Layered Cloth": ["rbx_enum_layered_cloth", "rbx_bnds_lc_enum", "rbx_lc_dum_enum", "rbx_lc_spl_enum", "rbx_lc_dum_anim_enum", "rbx_lc_anim_enum"],
-    "Face Parts": ["rbx_enum_face_parts", "rbx_bnds_lc_enum", "rbx_lc_dum_enum", "rbx_lc_spl_enum", "rbx_lc_dum_anim_enum", "rbx_lc_anim_enum"],
-    "Classics": ["rbx_enum_classics"],
-    "Gear": ["rbx_enum_gear"],
+    "Dynamic Head": [],
+    "Layered Cloth": ["rbx_bnds_lc_enum", "rbx_lc_dum_enum", "rbx_lc_spl_enum", "rbx_lc_dum_anim_enum", "rbx_lc_anim_enum"],
+    "Face Parts": ["rbx_bnds_lc_enum", "rbx_lc_dum_enum", "rbx_lc_spl_enum", "rbx_lc_dum_anim_enum", "rbx_lc_anim_enum"],
+    "Classics": [],
+    "Gear": [],
     "Armature": [],
     "Store Model": [],
     "Models": []
 }
+
+
+# ── Tick lists ──────────────────────────────────────────────────────────────
+# Every downloadable category is a checklist (any subset) instead of a
+# one-or-all dropdown. Both the category's own Download button and
+# "Download Everything" only process the ticked rows, so unticking everything
+# skips the category entirely. Animations keep their dropdown: they have their
+# own preview flow and are not part of "Download Everything".
+CHECKLIST_CATEGORIES = ("Body Parts", "Dynamic Head", "Accessory", "Layered Cloth",
+                        "Face Parts", "Classics", "Gear", "Armature", "Models")
+
+# Armature source identifier prefix -> discovery category it reads bones from.
+ARMATURE_SOURCE_PREFIXES = {
+    "BODYPART": "Body Parts",
+    "DYNHEAD": "Dynamic Head",
+    "LAYEREDCLOTH": "Layered Cloth",
+    "FACEPART": "Face Parts",
+}
+
+
+def build_armature_sources():
+    """Return [(identifier, label)] for every item an armature can be built from.
+
+    Identifier format is "<PREFIX>_<id>". Body Parts is a single entry for the
+    whole bundle (its id is the bundle id, all body part items are used).
+    Accessories are not armature sources.
+    """
+    data = glob_vars.discovered_items_data or {}
+    sources = []
+
+    if data.get("Body Parts"):
+        bund_id = getattr(glob_vars, 'rbx_asset_id', None) or data["Body Parts"][0]['id']
+        bund_name = getattr(glob_vars, 'rbx_asset_name', None) or "Body"
+        sources.append((f"BODYPART_{bund_id}", f"{bund_name} (Body)"))
+
+    for prefix, cat in ARMATURE_SOURCE_PREFIXES.items():
+        if cat == "Body Parts":
+            continue
+        seen_ids = set()
+        for item in data.get(cat, []):
+            if item['id'] in seen_ids:
+                continue
+            seen_ids.add(item['id'])
+            sources.append((f"{prefix}_{item['id']}", f"{item['name']} ({cat})"))
+
+    return sources
+
+
+def rebuild_checklists(rbx_prefs):
+    """Refill every tick list from glob_vars.discovered_items_data."""
+    coll = rbx_prefs.rbx_discovery_items
+    coll.clear()
+    data = glob_vars.discovered_items_data or {}
+
+    # Item categories: all ticked, so "Download Everything" keeps its old
+    # behaviour until the user unticks something.
+    for category in CHECKLIST_CATEGORIES:
+        if category == "Armature":
+            continue
+        seen_ids = set()
+        for item in data.get(category, []):
+            if item['id'] in seen_ids:
+                continue
+            seen_ids.add(item['id'])
+            row = coll.add()
+            row.category = category
+            row.item_id = str(item['id'])
+            row.name = item['name'] or str(item['id'])
+            row.enabled = True
+
+    # Armature: tick Body + Dynamic Head (a complete character rig) by default.
+    # When neither exists (standalone layered cloth / face part) tick everything.
+    sources = build_armature_sources()
+    has_character = any(ident.startswith(("BODYPART_", "DYNHEAD_")) for ident, _ in sources)
+    for ident, label in sources:
+        row = coll.add()
+        row.category = "Armature"
+        row.item_id = ident
+        row.name = label
+        row.enabled = (not has_character) or ident.startswith(("BODYPART_", "DYNHEAD_"))
+
+
+def checklist_rows(rbx_prefs, category):
+    return [row for row in rbx_prefs.rbx_discovery_items if row.category == category]
+
+
+def ticked_ids(rbx_prefs, category):
+    """Item ids (as strings) the user ticked for a checklist category."""
+    return [row.item_id for row in checklist_rows(rbx_prefs, category) if row.enabled]
+
+
+def draw_checklist(layout, rbx_prefs, category):
+    rows = checklist_rows(rbx_prefs, category)
+    if not rows:
+        # Discovery data exists but the list is empty, e.g. after an addon reload.
+        layout.operator("object.rbx_import_discovery_tick", text="Refresh List", icon='FILE_REFRESH').action = 'REFRESH'
+        return
+
+    col = layout.column(align=True)
+    for row in rows:
+        col.prop(row, "enabled", text=row.name)
+
+    if len(rows) > 1:
+        r = layout.row(align=True)
+        op = r.operator("object.rbx_import_discovery_tick", text="All")
+        op.category = category
+        op.action = 'ALL'
+        op = r.operator("object.rbx_import_discovery_tick", text="None")
+        op.category = category
+        op.action = 'NONE'
+
+
+def draw_origin_options(layout, rbx_prefs, prefix):
+    """'Spawn Positioned' + 'Spawn at Origin' for a category (prefix e.g. 'rbx_lc').
+
+    'Spawn Positioned' is only shown when the discovered item has a body: a
+    standalone item has nothing to be positioned on. While positioned, the item
+    follows the Body Parts Spawn at Origin option (so it stays on the body), so
+    its own option is shown unticked and greyed out.
+    """
+    has_body = bool((glob_vars.discovered_items_data or {}).get("Body Parts"))
+    if not has_body:
+        layout.prop(rbx_prefs, f"{prefix}_choice_at_origin")
+        return
+
+    layout.prop(rbx_prefs, f"{prefix}_choice_fix_location")
+    row = layout.row()
+    origin_label = "Spawn at Origin (uses Body coordinates)"  # same label in both states
+    if getattr(rbx_prefs, f"{prefix}_choice_fix_location"):
+        # Shown unticked + greyed: the item's own option is not used while positioned.
+        # The stored value is left alone so it still applies to standalone items
+        # (no body) and when Spawn Positioned is turned off.
+        row.enabled = False
+        row.label(text=origin_label, icon='CHECKBOX_DEHLT')
+    else:
+        row.prop(rbx_prefs, f"{prefix}_choice_at_origin", text=origin_label)
+
+
+def _selection_text(rows):
+    picked = [row.name for row in rows if row.enabled]
+    if not picked:
+        return "None selected"
+    if len(picked) == 1:
+        return picked[0]
+    if len(picked) == len(rows):
+        return f"All ({len(rows)})"
+    return f"{len(picked)} of {len(rows)} selected"
+
+
+def draw_checklist_button(layout, rbx_prefs, category):
+    """Dropdown-style button that opens the category's tick list (stays open while ticking)."""
+    rows = checklist_rows(rbx_prefs, category)
+    if not rows:
+        # Discovery data exists but the list is empty, e.g. after an addon reload.
+        layout.operator("object.rbx_import_discovery_tick", text="Refresh List", icon='FILE_REFRESH').action = 'REFRESH'
+        return
+    # Always a dropdown, even for a single item, so every category looks the same.
+    layout.popover(panel=CHECKLIST_POPOVERS[category].bl_idname, text=_selection_text(rows))
+
+
+def _make_checklist_popover(category):
+    """Popover panel listing one category's tick boxes (opened by draw_checklist_button)."""
+    slug = "".join(ch for ch in category if ch.isalnum())
+
+    def draw(self, context):
+        draw_checklist(self.layout, context.scene.rbx_prefs, category)
+
+    return type(f"RBX_PT_discovery_pick_{slug}", (bpy.types.Panel,), {
+        "bl_idname": f"RBX_PT_discovery_pick_{slug}",
+        "bl_label": category,
+        "bl_space_type": 'VIEW_3D',
+        "bl_region_type": 'HEADER',  # only shown as a popover, never in a sidebar
+        "bl_ui_units_x": 14,
+        "draw": draw,
+    })
+
+
+# One popover panel per tick-list category; registered in __init__.py.
+CHECKLIST_POPOVERS = {category: _make_checklist_popover(category) for category in CHECKLIST_CATEGORIES}
+
+
+class RBX_OT_import_discovery_tick(bpy.types.Operator):
+    """Tick all / untick all items in this list, or rebuild the lists"""
+    bl_idname = "object.rbx_import_discovery_tick"
+    bl_label = "Tick Items"
+    bl_options = {'REGISTER', 'INTERNAL'}
+
+    category: bpy.props.StringProperty() # type: ignore
+    action: bpy.props.EnumProperty(items=[
+        ('ALL', "All", "Tick every item"),
+        ('NONE', "None", "Untick every item"),
+        ('REFRESH', "Refresh", "Rebuild the lists from the discovered items"),
+    ]) # type: ignore
+
+    def execute(self, context):
+        rbx_prefs = context.scene.rbx_prefs
+        if self.action == 'REFRESH':
+            rebuild_checklists(rbx_prefs)
+        else:
+            for row in checklist_rows(rbx_prefs, self.category):
+                row.enabled = (self.action == 'ALL')
+        return {'FINISHED'}
+
 
 class RBX_OT_import_discovery(bpy.types.Operator):
     """Asset Discovery"""
@@ -82,7 +285,12 @@ class RBX_OT_import_discovery(bpy.types.Operator):
 
         rbx_prefs = context.scene.rbx_prefs
         rbx_item_field_entry = rbx_prefs.rbx_item_field_entry
-        
+
+        # 0. Profile link -> another user's avatar (same import as Import My Avatar)
+        rbx_user_id = func_rbx_other.item_field_extract_user_id(rbx_item_field_entry)
+        if rbx_user_id:
+            return self._discover_user(context, rbx_user_id, func_rbx_other, func_rbx_api)
+
         # 1. Extract ID
         rbx_asset_id, rbx_imp_error = func_rbx_other.item_field_extract_id(rbx_item_field_entry)
         
@@ -132,6 +340,7 @@ class RBX_OT_import_discovery(bpy.types.Operator):
             # Store details in glob_vars for UI
             glob_vars.rbx_asset_name = rbx_asset_name
             glob_vars.rbx_asset_creator = rbx_asset_creator
+            glob_vars.rbx_asset_display_name = None  # only set for user profile links
             glob_vars.rbx_asset_id = int(rbx_asset_id) # Store Bundle/Asset ID for props reference
             
             # Map type ID to name
@@ -181,6 +390,8 @@ class RBX_OT_import_discovery(bpy.types.Operator):
                 glob_vars.rbx_default_head_used = True
 
             dprint("Grouped Items:", glob_vars.discovered_items_data)
+
+            rebuild_checklists(rbx_prefs)
 
             # Check if asset type is unsupported (no items were categorized)
             has_discovered = any(items for items in glob_vars.discovered_items_data.values())
@@ -243,6 +454,46 @@ class RBX_OT_import_discovery(bpy.types.Operator):
 
         return {'FINISHED'}
 
+    def _discover_user(self, context, rbx_user_id, func_rbx_other, func_rbx_api):
+        """A Roblox profile link: offer that user's avatar as a "User Avatar" item."""
+        rbx_prefs = context.scene.rbx_prefs
+        name, display_name, error = func_rbx_api.get_user_data(rbx_user_id)
+        if error:
+            rbx_prefs.rbx_import_beta_active = False
+            glob_vars.rbx_imp_error = error
+            self.report({'ERROR'}, error)
+            return {'CANCELLED'}
+
+        glob_vars.rbx_asset_name = name
+        glob_vars.rbx_asset_creator = None
+        glob_vars.rbx_asset_display_name = display_name if display_name and display_name != name else None
+        glob_vars.rbx_asset_id = int(rbx_user_id)
+        glob_vars.rbx_asset_type = "User Avatar"
+        glob_vars.discovered_items_data = {"User Avatar": [{'id': int(rbx_user_id), 'name': name}]}
+        glob_vars.rbx_default_head_used = False
+        rebuild_checklists(rbx_prefs)  # clears the other categories' lists
+
+        # Thumbnail preview (same naming as items, so the panel shows it)
+        name_clean = func_rbx_other.replace_restricted_char(name)
+        glob_vars.rbx_asset_name_clean = name_clean
+        img_url, img_error = func_rbx_api.get_user_avatar_img_url(rbx_user_id)
+        if not img_error and img_url:
+            img_data, img_error = func_rbx_api.get_asset_and_bundle_img(img_url)
+            if not img_error and img_data:
+                try:
+                    old_img = bpy.data.images.get(name_clean + ".png")
+                    if old_img:
+                        bpy.data.images.remove(old_img)
+                    tmp_dir = os.path.join(glob_vars.addon_path, glob_vars.rbx_import_main_folder, 'tmp')
+                    os.makedirs(tmp_dir, exist_ok=True)
+                    img_path = os.path.join(tmp_dir, name_clean + ".png")
+                    with open(img_path, "wb") as f:
+                        f.write(img_data)
+                    bpy.data.images.load(img_path)
+                except Exception as e:
+                    dprint(f"Error saving/loading avatar thumbnail: {e}")
+        return {'FINISHED'}
+
 
 class RBX_OT_import_reset(bpy.types.Operator):
     """Reset Import (Beta)"""
@@ -262,6 +513,7 @@ class RBX_OT_import_reset(bpy.types.Operator):
         glob_vars.rbx_default_head_used = False
         glob_vars.rbx_armature_warning_active = False
         glob_vars.rbx_anim_sub_items = []
+        rbx_prefs.rbx_discovery_items.clear()
 
         self.report({'INFO'}, "Import (Beta) Reset")
         return {'FINISHED'}
@@ -276,6 +528,10 @@ class RBX_OT_import_discovery_download(bpy.types.Operator):
     category: bpy.props.StringProperty() # type: ignore
 
     def execute(self, context):
+        if self.category in CHECKLIST_CATEGORIES and not ticked_ids(context.scene.rbx_prefs, self.category):
+            self.report({'WARNING'}, f"No {self.category} items ticked.")
+            return {'CANCELLED'}
+
         self.report({'INFO'}, f"Download triggered for category: {self.category}")
         
         # Reload modules to ensure latest code is used
@@ -283,7 +539,28 @@ class RBX_OT_import_discovery_download(bpy.types.Operator):
         importlib.reload(rbx_import_download_manager)
         
         glob_vars.rbx_armature_warning_active = False
-        
+
+        # Read the body / head attachment positions for this press so heads and
+        # accessories land on the body (see rbx_import_location_fix.py).
+        # Not reloaded on purpose: the importers read its state during this press.
+        from . import rbx_import_location_fix as location_fix
+        if self.category.startswith("Animations") or self.category in ("Models", "User Avatar"):
+            location_fix.reset()
+        else:
+            location_fix.prepare(context)
+
+        # Another user's avatar (profile link): same import as "Import My Avatar"
+        if self.category == "User Avatar":
+            from . import rbx_import_user_avatar
+            importlib.reload(rbx_import_user_avatar)
+            error = rbx_import_user_avatar.import_discovered_user_avatar(context)
+            if error:
+                glob_vars.rbx_imp_error = error
+                self.report({'ERROR'}, error)
+                return {'CANCELLED'}
+            self.report({'INFO'}, f"Avatar '{glob_vars.rbx_asset_name}' imported")
+            return {'FINISHED'}
+
         download_all_items = (self.category == "ALL_CATEGORIES")
 
         if self.category == "Body Parts" or self.category == "ALL_CATEGORIES":
@@ -382,7 +659,7 @@ class RBX_OT_import_discovery_options(bpy.types.Operator):
             box.prop(rbx_prefs, 'rbx_bndl_char_choice_clean_tmp_meshes')
 
         if category == "Dynamic Head":
-            box.prop(rbx_prefs, 'rbx_dyn_heads_choice_at_origin') 
+            draw_origin_options(box, rbx_prefs, 'rbx_dyn_heads')
             box.prop(rbx_prefs, 'rbx_dyn_heads_choice_add_meshes')
             
             row = box.row()
@@ -400,7 +677,7 @@ class RBX_OT_import_discovery_options(bpy.types.Operator):
             box.prop(rbx_prefs, 'rbx_dyn_heads_choice_clean_tmp_meshes')
 
         if category == "Accessory":
-            box.prop(rbx_prefs, 'rbx_accessory_choice_at_origin') 
+            draw_origin_options(box, rbx_prefs, 'rbx_accessory')
             box.prop(rbx_prefs, 'rbx_accessory_choice_add_meshes')
             
             row = box.row()
@@ -422,7 +699,7 @@ class RBX_OT_import_discovery_options(bpy.types.Operator):
             box.prop(rbx_prefs, 'rbx_accessory_choice_clean_tmp_meshes')
 
         if category == "Layered Cloth":
-            box.prop(rbx_prefs, 'rbx_lc_choice_at_origin') 
+            draw_origin_options(box, rbx_prefs, 'rbx_lc')
             box.prop(rbx_prefs, 'rbx_lc_choice_add_meshes')
             
             row = box.row()
@@ -445,7 +722,7 @@ class RBX_OT_import_discovery_options(bpy.types.Operator):
             box.prop(rbx_prefs, 'rbx_lc_choice_clean_tmp_meshes')
 
         if category == "Face Parts":
-            box.prop(rbx_prefs, 'rbx_fp_choice_at_origin') 
+            draw_origin_options(box, rbx_prefs, 'rbx_fp')
             box.prop(rbx_prefs, 'rbx_fp_choice_add_meshes')
             
             row = box.row()
@@ -468,7 +745,7 @@ class RBX_OT_import_discovery_options(bpy.types.Operator):
             box.prop(rbx_prefs, 'rbx_fp_choice_clean_tmp_meshes')
 
         if category == "Gear":
-            box.prop(rbx_prefs, 'rbx_gears_choice_at_origin') 
+            draw_origin_options(box, rbx_prefs, 'rbx_gears')
             box.prop(rbx_prefs, 'rbx_gears_choice_add_meshes')
             
             row = box.row()
@@ -500,11 +777,6 @@ class RBX_OT_import_discovery_options(bpy.types.Operator):
                     continue 
                 if category in ["Layered Cloth", "Face Parts"]:
                     continue
-                if category == "Dynamic Head" and prop_name == "rbx_enum_dynamic_head":
-                     # rbx_enum_dynamic_head is the dropdown, usually shown in main panel, but we iterate here
-                     continue
-                if category == "Gear" and prop_name == "rbx_enum_gear":
-                     continue
                 if hasattr(rbx_prefs, prop_name):
                     box.prop(rbx_prefs, prop_name)
 
@@ -612,7 +884,14 @@ class RBX_OT_import_discovery_info_popup(bpy.types.Operator):
         box.label(text="4. Exclude from import")
         col = box.column(align=True)
         col.label(text="If you want to exclude some items from group import (Download everything button)")
-        col.label(text="- deselect all checkboxes in the item options.")
+        col.label(text="- untick them in the item lists above.")
+
+        # 5. Other users' avatars
+        box = layout.box()
+        box.label(text="5. Other users' avatars")
+        col = box.column(align=True)
+        col.label(text="Paste a profile link (e.g. roblox.com/users/1/profile) and press")
+        col.label(text="Asset Discovery to import that user's avatar, like Import My Avatar.")
 
     def execute(self, context):
         return {'FINISHED'}

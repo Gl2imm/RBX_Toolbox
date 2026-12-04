@@ -156,7 +156,8 @@ def download_and_apply_cages(target: Union[int, Any], mesh_name: str, bundle_own
                 func_rbx_cloud_api, func_rbx_other, func_blndr_api,
                 is_layered_clothing=is_layered_clothing,
                 is_face_parts=is_face_parts,
-                lc_target_cage_name=lc_target_cage_name
+                lc_target_cage_name=lc_target_cage_name,
+                asset_id=target
             )
         
         # Cleanup
@@ -190,8 +191,10 @@ def _process_single_cage(mesh_part, mesh_name, bundle_own_folder, headers,
                          func_rbx_cloud_api, func_rbx_other, func_blndr_api,
                          is_layered_clothing: bool = False,
                          is_face_parts: bool = False,
-                         lc_target_cage_name: str = None):
-    
+                         lc_target_cage_name: str = None,
+                         asset_id=None):
+    from . import rbx_import_location_fix as location_fix
+
 
     # Unpack Preferences
     # at_origin and add_ver_col are now passed directly
@@ -284,7 +287,8 @@ def _process_single_cage(mesh_part, mesh_name, bundle_own_folder, headers,
                     continue
 
                 # CageOrigin logic
-                cage_cframe = mesh_part.get("CFrame")
+                # Snapped onto the body like the mesh itself (no-op without a body)
+                cage_cframe = location_fix.corrected_cframe(asset_id, mesh_part.get("CFrame"))
                 cage_origin = cage_part.get("CageOrigin")
                 if cage_origin is not None:
                     # cage_cframe = mesh_part.CFrame * cage_part.CageOrigin
@@ -333,6 +337,8 @@ def _process_single_cage(mesh_part, mesh_name, bundle_own_folder, headers,
                 actual_at_origin = at_origin
                 if mesh_is_identity and not is_accessory:
                     actual_at_origin = False
+                # Items placed on the body follow the body's option to stay on it
+                actual_at_origin = location_fix.effective_at_origin(asset_id, actual_at_origin)
 
                 cage_cframe_pivot = mesh_pivot
 

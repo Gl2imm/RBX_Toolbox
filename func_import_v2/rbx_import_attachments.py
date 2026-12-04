@@ -171,7 +171,7 @@ def download_and_apply_attachments(target: Union[int, Any], mesh_name: str, bund
                 mesh_part, part_name, target_bundle_folder, headers, 
                 asset_clean_name, at_origin, add_attachment, add_motor6d_attachment, funct, func_blndr_api, func_rbx_other,
                 is_accessory=is_accessory, is_layered_clothing=is_layered_clothing, is_face_parts=is_face_parts,
-                lc_target_att_name=target_att_name
+                lc_target_att_name=target_att_name, asset_id=target
             )
         
         return
@@ -194,12 +194,14 @@ def download_and_apply_attachments(target: Union[int, Any], mesh_name: str, bund
 def _process_single_attachment(mesh_part, mesh_name, bundle_own_folder, headers, 
                           asset_clean_name, at_origin, add_attachment, add_motor6d_attachment, funct, 
                           func_blndr_api, func_rbx_other, is_accessory=False, is_layered_clothing=False, is_face_parts=False,
-                          lc_target_att_name=None):
+                          lc_target_att_name=None, asset_id=None):
+    from . import rbx_import_location_fix as location_fix
 
     # Reuse logic from meshes script but standalone
     # We need the CFrame and Pivot of the parent part to act as reference
-    
-    cframe = mesh_part.get("CFrame")
+
+    # Snapped onto the body like the mesh itself (no-op without a body)
+    cframe = location_fix.corrected_cframe(asset_id, mesh_part.get("CFrame"))
     
     # Try to get PivotOffset from MeshPart
     part_cframe_pivot = mesh_part.get("PivotOffset")
@@ -208,7 +210,8 @@ def _process_single_attachment(mesh_part, mesh_name, bundle_own_folder, headers,
 
     # The 'is_identity' origin hack was removed;
     # Spawn at origin is now handled consistently by global tracker block.
-    actual_at_origin = at_origin
+    # Items placed on the body follow the body's option to stay on it.
+    actual_at_origin = location_fix.effective_at_origin(asset_id, at_origin)
 
         
     # Calculate main collection name if not available or passed

@@ -16,6 +16,7 @@ def process_mesh_asset(asset_id: int, asset_name: str, headers: dict, prefs: Dic
     # Reload Dependencies
     from .readers import rbxm_reader
     from . import func_blndr_api, rbx_import_textures
+    from . import rbx_import_location_fix as location_fix  # not reloaded: holds this press's state
     importlib.reload(func_blndr_api)
     importlib.reload(rbx_import_textures)
 
@@ -264,7 +265,12 @@ def process_mesh_asset(asset_id: int, asset_name: str, headers: dict, prefs: Dic
             else:
                 # MeshPart
                 cframe = mesh_part.get("CFrame")
-            
+                part_scale = _meshpart_scale(mesh_part, mesh_data)
+
+            # Snap heads / accessories onto the body (no-op without a body).
+            # Stored in imported_meshes_data below, so armature bones follow too.
+            cframe = location_fix.corrected_cframe(asset_id, cframe)
+
             # Try to get PivotOffset from MeshPart
             part_cframe_pivot = None
             try:
@@ -281,7 +287,8 @@ def process_mesh_asset(asset_id: int, asset_name: str, headers: dict, prefs: Dic
             
             # The 'is_identity' origin hack was removed;
             # Spawn at origin is now handled consistently by global tracker block.
-            actual_at_origin = at_origin
+            # Items placed on the body follow the body's option to stay on it.
+            actual_at_origin = location_fix.effective_at_origin(asset_id, at_origin)
 
             
             rbx_obj = None
@@ -344,6 +351,27 @@ def process_mesh_asset(asset_id: int, asset_name: str, headers: dict, prefs: Dic
          func_rbx_other.cleanup_tmp_files(rbx_meshes_to_clean_up_lst, ".mesh")
     
     return imported_meshes_data
+
+def _meshpart_scale(mesh_part, mesh_data):
+    """Scale Roblox applies to a MeshPart's mesh: Size / InitialSize, or None.
+
+    Roblox stretches the mesh (authored at InitialSize) to the part's Size, e.g.
+    an old hat converted to a MeshPart can be 5x its mesh size. Only applied to
+    rigid meshes: skinned meshes (body parts, layered clothing) keep their size so
+    their bones still line up.
+    """
+    if mesh_data and mesh_data.get("bones"):
+        return None
+    size = mesh_part.get("size") or mesh_part.get("Size")
+    initial = mesh_part.get("InitialSize")
+    try:
+        scale = tuple(float(s) / float(i) for s, i in zip(size, initial))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if len(scale) != 3 or all(abs(s - 1.0) < 1e-4 for s in scale):
+        return None
+    return scale
+
 
 def process_dynamic_head(headers: dict, rbx_tmp_rbxm_filepath: str, rbxm_file, 
                          func_rbx_cloud_api, rbxm_id: str):

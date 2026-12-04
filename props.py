@@ -32,10 +32,75 @@ def get_name_and_ver(url):
     return latest_title, latest_tag
 
 
+def _pick_zip(names, prefer=None):
+    """Best .zip among release file names: one containing `prefer`, else the first."""
+    zips = [n for n in names if n.lower().endswith(".zip")]
+    if prefer:
+        for n in zips:
+            if prefer.lower() in n.lower():
+                return n
+    return zips[0] if zips else None
+
+
+def get_latest_release(repo, prefer=None, timeout=10):
+    """Latest published release of a GitHub repo: (title, tag, zip_url) or None.
+
+    The zip URL is read from the files actually attached to the release, so the
+    update works whatever the zip, release title or tag is called.
+      1. GitHub API /releases/latest (skips drafts and pre-releases).
+      2. If the API is unavailable (e.g. its 60 requests/hour limit per IP): the
+         public releases feed for title + tag, and the release's file list page
+         for the zip.
+    zip_url is None if no attached .zip could be found.
+    """
+    import re
+    try:
+        r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest",
+                         headers={"Accept": "application/vnd.github+json"}, timeout=timeout)
+        if r.status_code == 200:
+            d = r.json()
+            assets = {a["name"]: a["browser_download_url"] for a in d.get("assets", [])}
+            name = _pick_zip(list(assets), prefer)
+            return d.get("name") or d.get("tag_name"), d.get("tag_name"), assets.get(name)
+        print(f"GitHub API {r.status_code} for {repo}, using the releases feed instead.")
+    except Exception as e:
+        print(f"GitHub API error for {repo}: {e}")
+
+    result = get_name_and_ver(f"https://github.com/{repo}/releases.atom")
+    if result is None:
+        return None
+    title, tag = result
+    zip_url = None
+    try:
+        html = requests.get(f"https://github.com/{repo}/releases/expanded_assets/{tag}", timeout=timeout).text
+        links = re.findall(r'href="(/[^"]+/releases/download/[^"]+)"', html)
+        by_name = {l.rsplit("/", 1)[-1]: "https://github.com" + l for l in links}
+        name = _pick_zip(list(by_name), prefer)
+        zip_url = by_name.get(name)
+    except Exception as e:
+        print(f"Could not list release files for {repo} {tag}: {e}")
+    return title, tag, zip_url
+
+
+
+class RBX_PG_discovery_item(bpy.types.PropertyGroup):
+    """One tickable row in an Import from Roblox checklist (Accessory, Armature).
+
+    The built-in `name` holds the label shown next to the checkbox.
+    Must be registered before PROPERTIES_RBX, which holds a collection of these.
+    """
+    item_id : bpy.props.StringProperty() # type: ignore
+    category : bpy.props.StringProperty() # type: ignore
+    enabled : bpy.props.BoolProperty(name="Include", default=True) # type: ignore
+
 
 class PROPERTIES_RBX(bpy.types.PropertyGroup):
 
-    name : bpy.props.StringProperty(name= "ver", default="", maxlen=40) #Not in use, key in data      # type: ignore        
+    name : bpy.props.StringProperty(name= "ver", default="", maxlen=40) #Not in use, key in data      # type: ignore
+
+    # Tick lists for Import from Roblox categories where the user picks any
+    # subset of items (filled by Asset Discovery, see rbx_import_discovery.py).
+    rbx_discovery_items : bpy.props.CollectionProperty(type=RBX_PG_discovery_item) # type: ignore
 
 
 
@@ -196,6 +261,12 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
     default = True
     ) # type: ignore
 
+    rbx_dyn_heads_choice_fix_location : bpy.props.BoolProperty(
+    name="Spawn Positioned",
+    description="Spawn the item where it sits on the body in game (head on the neck, hair on the head, clothes on the torso), using its attachment. It then follows the Body Parts Spawn at Origin option. Off: keep the position stored in the item's file. Shown only when the discovered item has a body",
+    default = True
+    ) # type: ignore
+
     rbx_dyn_heads_choice_add_meshes : bpy.props.BoolProperty(
     name="Meshes",
     description="Meshes property",
@@ -265,6 +336,12 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
     default = True
     ) # type: ignore
 
+    rbx_accessory_choice_fix_location : bpy.props.BoolProperty(
+    name="Spawn Positioned",
+    description="Spawn the item where it sits on the body in game (head on the neck, hair on the head, clothes on the torso), using its attachment. It then follows the Body Parts Spawn at Origin option. Off: keep the position stored in the item's file. Shown only when the discovered item has a body",
+    default = True
+    ) # type: ignore
+
     rbx_accessory_choice_add_meshes : bpy.props.BoolProperty(
     name="Meshes",
     description="Meshes property",
@@ -314,6 +391,12 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
     rbx_lc_choice_at_origin : bpy.props.BoolProperty(
     name="Spawn at Origin",
     description="Spawn at Origin property",
+    default = True
+    ) # type: ignore
+
+    rbx_lc_choice_fix_location : bpy.props.BoolProperty(
+    name="Spawn Positioned",
+    description="Spawn the item where it sits on the body in game (head on the neck, hair on the head, clothes on the torso), using its attachment. It then follows the Body Parts Spawn at Origin option. Off: keep the position stored in the item's file. Shown only when the discovered item has a body",
     default = True
     ) # type: ignore
 
@@ -373,6 +456,12 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
     rbx_fp_choice_at_origin : bpy.props.BoolProperty(
     name="Spawn at Origin",
     description="Spawn at Origin property",
+    default = True
+    ) # type: ignore
+
+    rbx_fp_choice_fix_location : bpy.props.BoolProperty(
+    name="Spawn Positioned",
+    description="Spawn the item where it sits on the body in game (head on the neck, hair on the head, clothes on the torso), using its attachment. It then follows the Body Parts Spawn at Origin option. Off: keep the position stored in the item's file. Shown only when the discovered item has a body",
     default = True
     ) # type: ignore
 
@@ -437,6 +526,12 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
     rbx_gears_choice_at_origin : bpy.props.BoolProperty(
     name="Spawn at Origin",
     description="Spawn at Origin property",
+    default = True
+    ) # type: ignore
+
+    rbx_gears_choice_fix_location : bpy.props.BoolProperty(
+    name="Spawn Positioned",
+    description="Spawn the gear in the right hand, where Roblox holds it in game. It then follows the Body Parts Spawn at Origin option. Off: keep the position stored in the gear's file. Shown only when the discovered item has a body",
     default = True
     ) # type: ignore
 
@@ -696,6 +791,7 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
                  #('OP3', "Plushie Template", ""),      # Rig 3 (add when ready)
                  #('OP4', "Multirig", ""),              # Rig 4 (add when ready)
                  #('OP5', "Multirig Faceless", ""),     # Rig 5 (add when ready)
+                 ('OP6', "Default Mannequin (Skinned)", "Skinned mannequin: Roblox animations and a live body fit through its cage"),
                 ]
         ) # type: ignore
 
@@ -825,68 +921,10 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
 
     def get_items_callback(self, context, category):
         items = []
-        
-        if category == "Armature":
-            # List specific items: "Body Parts" (Bundle) and "Dynamic Head"
-            # Format: "ID_CATEGORY": "Name - Armature"
-            
-            # 1. Body Parts
-            # 1. Body Parts
-            if "Body Parts" in glob_vars.discovered_items_data and glob_vars.discovered_items_data["Body Parts"]:
-                # Use the Bundle ID (glob_vars.rbx_asset_id) if available, or fall back to first item?
-                # Ideally, rbx_asset_id is the bundle ID.
-                # However, if user searched for single asset, rbx_asset_id is that asset.
-                # If "Body Parts" list is populated, we treat it as a single entity (the Cluster/Bundle).
-                
-                bund_id = getattr(glob_vars, 'rbx_asset_id', None)
-                bund_name = getattr(glob_vars, 'rbx_asset_name', "Unknown Bundle")
-                
-                if not bund_id:
-                     # Fallback to first item's ID if global var not set (should be set now)
-                     bund_id = glob_vars.discovered_items_data["Body Parts"][0]['id']
-                
-                identifier = f"BODYPART_{bund_id}"
-                name = f"{bund_name} - Armature"
-                desc = f"Generate Armature from Body Parts bundle: {bund_name}"
-                items.append((identifier, name, desc))
 
-            # 2. Dynamic Heads
-            if "Dynamic Head" in glob_vars.discovered_items_data:
-                seen_ids = set() # Reset for new category
-                for item in glob_vars.discovered_items_data["Dynamic Head"]:
-                    if item['id'] in seen_ids:
-                        continue
-                    seen_ids.add(item['id'])
-                    
-                    # ID format: "DYNHEAD_AssetID"
-                    identifier = f"DYNHEAD_{item['id']}"
-                    name = f"{item['name']} - Armature"
-                    desc = f"Generate Armature from Dynamic Head: {item['name']}"
-                    items.append((identifier, name, desc))
-            
-            # 3. Layered Cloth / Face Parts
-            # These are skinned meshes too, and menu_ui shows the Armature box when
-            # either of them is present. Without entries here a standalone layered
-            # clothing or face part asset left the dropdown empty ("None").
-            # Appended AFTER Body Parts/Dynamic Head so the default selection of a
-            # character bundle stays the Body Parts entry.
-            for src_cat, prefix in (("Layered Cloth", "LAYEREDCLOTH"), ("Face Parts", "FACEPART")):
-                if src_cat in glob_vars.discovered_items_data:
-                    seen_ids = set() # Reset for new category
-                    for item in glob_vars.discovered_items_data[src_cat]:
-                        if item['id'] in seen_ids:
-                            continue
-                        seen_ids.add(item['id'])
-
-                        # ID format: "LAYEREDCLOTH_AssetID" / "FACEPART_AssetID"
-                        identifier = f"{prefix}_{item['id']}"
-                        name = f"{item['name']} - Armature"
-                        desc = f"Generate Armature from {src_cat}: {item['name']}"
-                        items.append((identifier, name, desc))
-
-            # Accessories are not aggregated as standalone armature sources.
-
-        elif category in glob_vars.discovered_items_data:
+        # Only Animations still use a dropdown. Every other discovery category
+        # is a tick list (rbx_discovery_items), see rbx_import_discovery.rebuild_checklists().
+        if category in glob_vars.discovered_items_data:
             for item in glob_vars.discovered_items_data[category]:
                 # Identifier (Asset ID), Name (Asset Name), Description
                 items.append((str(item['id']), item['name'], f"Asset ID: {item['id']}"))
@@ -904,59 +942,8 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
         PROPERTIES_RBX._enum_items_cache[category] = items
         return items
 
-    rbx_enum_body_parts : bpy.props.EnumProperty(
-        name = "Body Parts",
-        description = "Discovered Body Parts",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Body Parts")
-    ) # type: ignore
-
-    rbx_enum_accessory : bpy.props.EnumProperty(
-        name = "Accessory",
-        description = "Discovered Accessories",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Accessory")
-    ) # type: ignore
-
-    rbx_enum_dynamic_head : bpy.props.EnumProperty(
-        name = "Dynamic Head",
-        description = "Discovered Dynamic Heads",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Dynamic Head")
-    ) # type: ignore
-
-    rbx_enum_layered_cloth : bpy.props.EnumProperty(
-        name = "Layered Cloth",
-        description = "Discovered Layered Clothing",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Layered Cloth")
-    ) # type: ignore
-    
-    rbx_enum_face_parts : bpy.props.EnumProperty(
-        name = "Face Parts",
-        description = "Discovered Face Parts",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Face Parts")
-    ) # type: ignore
-    
-    rbx_enum_classics : bpy.props.EnumProperty(
-        name = "Classics",
-        description = "Discovered Classics",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Classics")
-    ) # type: ignore
-    
-    rbx_enum_gear : bpy.props.EnumProperty(
-        name = "Gear",
-        description = "Discovered Gear",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Gear")
-    ) # type: ignore
-
-    rbx_arma_enum : bpy.props.EnumProperty(
-        name = "Armature",
-        description = "Discovered Armature Items",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Armature")
-    ) # type: ignore
-
-    rbx_enum_models : bpy.props.EnumProperty(
-        name = "Models",
-        description = "Discovered Models",
-        items = lambda self, context: PROPERTIES_RBX.get_items_callback(self, context, "Models")
-    ) # type: ignore
+    # Body Parts, Dynamic Head, Accessory, Layered Cloth, Face Parts, Classics,
+    # Gear, Models and Armature use tick lists (rbx_discovery_items), not dropdowns.
 
 
     ### Animations Properties ###
@@ -1077,17 +1064,15 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
         glob_vars.lts_ver = split_1.split('</id>')[0]'''
 
     if has_internet_connection():
-        rbx_url = 'https://github.com/Gl2imm/RBX_Toolbox/releases.atom'
-        rbx_result = get_name_and_ver(rbx_url)
+        rbx_result = get_latest_release("Gl2imm/RBX_Toolbox", prefer="RBX_Toolbox")
         if rbx_result is not None:
-            rbx_latest_title, rbx_latest_tag = rbx_result
-            #latest_tag = rbx_latest_tag.split("v.")[1]
+            rbx_latest_title, rbx_latest_tag, rbx_zip_url = rbx_result
+            glob_vars.lts_title = rbx_latest_title
+            glob_vars.lts_zip_url = rbx_zip_url
             if glob_vars.update_test == True:
                 glob_vars.lts_ver = "v.999.0"
-                glob_vars.lts_title = rbx_latest_title
             else:
                 glob_vars.lts_ver = rbx_latest_tag
-                glob_vars.lts_title = rbx_latest_title
     else:
         print("No internet connection. Skipping RBX Toolbox update check.")
 
@@ -1096,13 +1081,13 @@ class PROPERTIES_RBX(bpy.types.PropertyGroup):
 
     ####   Check for update AEPBR  ####
     if has_internet_connection():
-        aepbr_url = 'https://github.com/paribeshere/AEPBR/releases.atom'
-        result = get_name_and_ver(aepbr_url)
+        result = get_latest_release("paribeshere/AEPBR")
         if result is not None:
-            latest_title, latest_tag = result
+            latest_title, latest_tag, aepbr_zip_url = result
             latest_tag = latest_tag.split("v.")[1]
             glob_vars.aepbr_lts_ver = latest_tag
             glob_vars.aepbr_lts_title = latest_title
+            glob_vars.aepbr_lts_zip_url = aepbr_zip_url
     else:
         print("No internet connection. Skipping AEPBR update check.")
 

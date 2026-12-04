@@ -534,6 +534,8 @@ class TOOLBOX_MENU(bpy.types.Panel):
                                 # Asset Details
                                 if glob_vars.rbx_asset_name:
                                     box.label(text=f"Name: {glob_vars.rbx_asset_name}")
+                                if getattr(glob_vars, 'rbx_asset_display_name', None):
+                                    box.label(text=f"Display Name: {glob_vars.rbx_asset_display_name}")
                                 if glob_vars.rbx_asset_type:
                                     box.label(text=f"Type: {glob_vars.rbx_asset_type}")
                                 if glob_vars.rbx_asset_creator:
@@ -565,9 +567,14 @@ class TOOLBOX_MENU(bpy.types.Panel):
                                         row_header.operator("object.rbx_import_discovery_options", text="", icon='PREFERENCES').category = category_name
                                     
                                     box.separator()
-                                    
-                                    box.prop(rbx_prefs, enum_prop, text="")
-                                    
+
+                                    if category_name in discovery_config.CHECKLIST_CATEGORIES:
+                                        # Tick any subset; unticked items are skipped,
+                                        # including by "Download Everything".
+                                        discovery_config.draw_checklist_button(box, rbx_prefs, category_name)
+                                    else:
+                                        box.prop(rbx_prefs, enum_prop, text="")
+
                                     if category_name == "Dynamic Head" and getattr(glob_vars, 'rbx_default_head_used', False):
                                         # Manual text wrapping for info message
                                         col_info = box.column(align=True)
@@ -592,28 +599,28 @@ class TOOLBOX_MENU(bpy.types.Panel):
                                 # Define categories to display
                                 categories_to_draw = []
                                 if glob_vars.discovered_items_data.get("Body Parts"):
-                                    categories_to_draw.append(("Body Parts", 'OUTLINER_OB_ARMATURE', "rbx_enum_body_parts", "Download Body Parts"))
+                                    categories_to_draw.append(("Body Parts", 'OUTLINER_OB_ARMATURE', None, "Download Body Parts"))
                                 if glob_vars.discovered_items_data.get("Accessory"):
-                                    categories_to_draw.append(("Accessory", 'MOD_CLOTH', "rbx_enum_accessory", "Download Accessories"))
+                                    categories_to_draw.append(("Accessory", 'MOD_CLOTH', None, "Download Accessories"))
                                 if glob_vars.discovered_items_data.get("Dynamic Head"):
-                                    categories_to_draw.append(("Dynamic Head", 'MONKEY', "rbx_enum_dynamic_head", "Download Dynamic Head"))
+                                    categories_to_draw.append(("Dynamic Head", 'MONKEY', None, "Download Dynamic Head"))
                                 if glob_vars.discovered_items_data.get("Layered Cloth"):
-                                    categories_to_draw.append(("Layered Cloth", 'MOD_CLOTH', "rbx_enum_layered_cloth", "Download Layered Cloth"))
+                                    categories_to_draw.append(("Layered Cloth", 'MOD_CLOTH', None, "Download Layered Cloth"))
                                 if glob_vars.discovered_items_data.get("Face Parts"):
-                                    categories_to_draw.append(("Face Parts", 'FACESEL', "rbx_enum_face_parts", "Download Face Parts"))
+                                    categories_to_draw.append(("Face Parts", 'FACESEL', None, "Download Face Parts"))
                                 if glob_vars.discovered_items_data.get("Classics"):
-                                    categories_to_draw.append(("Classics", 'MOD_CLOTH', "rbx_enum_classics", "Download Classics"))
+                                    categories_to_draw.append(("Classics", 'MOD_CLOTH', None, "Download Classics"))
                                 if glob_vars.discovered_items_data.get("Gear"):
-                                    categories_to_draw.append(("Gear", 'MODIFIER', "rbx_enum_gear", "Download Gear"))
+                                    categories_to_draw.append(("Gear", 'MODIFIER', None, "Download Gear"))
                                 
                                 # Check if Armature category should be shown (if any mesh-containing category exists)
                                 armature_relevant_cats = ["Body Parts", "Dynamic Head", "Layered Cloth", "Face Parts"]
                                 if any(glob_vars.discovered_items_data.get(cat) for cat in armature_relevant_cats):
-                                     categories_to_draw.append(("Armature", 'OUTLINER_OB_ARMATURE', "rbx_arma_enum", "Download Armature"))
+                                     categories_to_draw.append(("Armature", 'OUTLINER_OB_ARMATURE', None, "Download Armature"))
 
                                 # Models category
                                 if glob_vars.discovered_items_data.get("Models"):
-                                    categories_to_draw.append(("Models", 'MESH_CUBE', "rbx_enum_models", "Download Model"))
+                                    categories_to_draw.append(("Models", 'MESH_CUBE', None, "Download Model"))
 
                                 # Places category
                                 if glob_vars.discovered_items_data.get("Places"):
@@ -623,6 +630,18 @@ class TOOLBOX_MENU(bpy.types.Panel):
                                 for cat_name, icon, enum, dl_text in categories_to_draw:
                                     draw_discovery_category(layout, cat_name, icon, enum, dl_text)
                                 
+                                # ── User Avatar Box (a pasted profile link; same import as Import My Avatar) ──
+                                if glob_vars.discovered_items_data.get("User Avatar"):
+                                    box = layout.box()
+                                    row_header = box.row()
+                                    row_header.alert = True
+                                    row_header.label(text="User Avatar", icon='USER')
+                                    box.separator()
+                                    box.prop(rbx_prefs, 'rbx_avatar_separate_by_material', text='Separate by Material')
+                                    box.separator()
+                                    box.operator('object.rbx_import_discovery_download', text="Download Avatar",
+                                                 icon='TRACKING_REFINE_BACKWARDS').category = "User Avatar"
+
                                 # ── Animations Box (custom, separate from categories_to_draw) ──
                                 if glob_vars.discovered_items_data.get("Animations"):
                                     box = layout.box()
@@ -1332,6 +1351,18 @@ class TOOLBOX_MENU(bpy.types.Panel):
 
 
 
+        ######### AI Texture Fill #########
+        row = layout.row()
+        icon = 'DOWNARROW_HLT' if context.scene.subpanel_aifill else 'RIGHTARROW'
+        row.prop(context.scene, 'subpanel_aifill', icon=icon, icon_only=True)
+        row.label(text='AI Texture Fill', icon='TPAINT_HLT')
+        if context.scene.subpanel_aifill:
+            try:
+                from .ai_texture_fill import ui as aifill_ui
+                aifill_ui.draw_section(layout, context)
+            except Exception as e:
+                layout.label(text=f"AI Texture Fill error: {e}", icon='ERROR')
+
 
 
         ######### Armature #########
@@ -1797,13 +1828,14 @@ class TOOLBOX_MENU(bpy.types.Panel):
             
             split = box.split(factor = 0.5)
             col = split.column(align = True)
-            col.label(text='Shortcut:', icon_value=672)
+            col.label(text='Shortcut:')
             try:
                 split.prop(menu_pie.find_user_keyconfig('F85A6'), 'type', text='', full_event=True)
-            except:
+                menu_pie.sync_pie_shortcuts()
+            except Exception:
                 split.label(text='Shortcut not found')
-            box.label(text='1. Wont work if shortcut exist') 
-            box.label(text='2. Work in Obj mode only')            
+            box.label(text='In Edit Mode it replaces Y (Split):', icon='INFO')
+            box.label(text='pick another key here if you use Split.', icon='BLANK1')
 
 
 

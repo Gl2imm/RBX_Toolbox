@@ -2,6 +2,42 @@
                                                       Version History:
                                             ####################################
 
+v.7.12:
+    New Feature: AI Texture Fill
+    - Select faces in Edit Mode and let AI repaint that part of the texture so it blends in with
+      the area around it. Handy for covering seams, patches and marks on baked textures.
+      Needs your own OpenAI API key.
+    - Tutorial: https://youtu.be/CFXEJRCeRTw
+
+    New Feature: Import Other Players' Avatars (most requested!)
+    - Paste a Roblox profile link into the same field you use for accessories and bundles, press
+      Asset Discovery, and import that player's avatar, just like Import My Avatar.
+
+    New Feature: Skinned Default Mannequin in the LC Animation Test
+    - New "Default Mannequin (Skinned)" option in Layered Cloth > LC Animation Test.
+    - Plays Roblox's own default animations (idle, walk, run, jump, fall, climb, swim), so the
+      movement matches what you see in Roblox Studio.
+    - Your layered clothing is fitted onto the mannequin's body the way Roblox does it, and stays
+      live: edit your item and see the change on the test model right away.
+    - Tip: keep your item on its own armature. If it was moved away, you will see a warning.
+
+    Import from Roblox improvements
+    - Every item list is now a dropdown with tick boxes: pick any items you want, or none.
+      "Download Everything" only downloads the ticked items.
+    - Armature: tick several parts (for example body and dynamic head) to get one combined rig.
+    - New "Spawn Positioned" option (in the item options): heads, accessories, layered clothing,
+      face parts and gear spawn where they sit on the avatar, gear in the right hand.
+    - "Spawn at Origin" now places each item on its own, so items no longer end up far away.
+    - Older hats and gear now import at their correct size.
+    - Fixed some items importing with a wrong rotation.
+    - Importing a second bundle no longer mixes its parts into the first bundle's folders.
+
+    Fixes
+    - The shortcut (pie) menu now works in every mode and returns you to the mode you were in.
+      Its shortcut can be changed again in the addon settings.
+    - The armature list in Armature > Step-1 (Add Armature) shows the right armatures again.
+    - Various bug fixes.
+
 v.7.11:
     New Feature: Better Accessory Textures
     - Accessories now import with full PBR textures, including glow/emissive maps, so glowing

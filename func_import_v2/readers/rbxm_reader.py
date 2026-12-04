@@ -582,7 +582,8 @@ def read_prop_vector3(data: bytes, count: int, offset: int) -> tuple[list[tuple]
     return [(xs[i], ys[i], zs[i]) for i in range(count)], offset
 
 
-# CFrame rotation ID → (Y, X, Z) rotation in degrees
+# CFrame rotation ID → (X, Y, Z) Euler angles in degrees, combined as Ry * Rx * Rz.
+# (Checked against the ID encoding: ID - 1 = 6 * <X axis NormalId> + <Y axis NormalId>.)
 CFRAME_SPECIAL_ROTATIONS: dict[int, tuple[float, float, float]] = {
     0x02: (0, 0, 0),       0x14: (0, 180, 0),
     0x03: (90, 0, 0),      0x15: (-90, -180, 0),

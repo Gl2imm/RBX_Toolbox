@@ -10,13 +10,15 @@ from. import glob_vars
 
 
 
-if glob_vars.aepbr_lts_ver == None:
-    aepbr_url = ""
-    aepbr_file = ""
-else:
-    aepbr_url = "https://github.com/paribeshere/AEPBR/releases/download/" + "v." + glob_vars.aepbr_lts_ver + "/"
-    aepbr_file = glob_vars.aepbr_lts_title + ".zip"
-AEPBR_UPDATE_URL = aepbr_url + aepbr_file
+def get_aepbr_update_url():
+    """Download URL of the latest AEPBR release zip (resolved when the download starts)."""
+    if glob_vars.aepbr_lts_zip_url:                # the zip actually attached to the release
+        return glob_vars.aepbr_lts_zip_url
+    if glob_vars.aepbr_lts_ver is None or glob_vars.aepbr_lts_title is None:
+        return ""
+    # Fallback (release file list unavailable): zip named after the release title
+    return ("https://github.com/paribeshere/AEPBR/releases/download/v." + glob_vars.aepbr_lts_ver
+            + "/" + glob_vars.aepbr_lts_title + ".zip")
 
 
 # Global variables to track the state of the operator
@@ -77,8 +79,11 @@ class RBX_UPDATE_AEPBR(bpy.types.Operator):
 
             # Simulate a file download
             print("Downloading update...")
-            print("AEPBR Update URL: ", AEPBR_UPDATE_URL)
-            response = requests.get(AEPBR_UPDATE_URL, stream=True)
+            aepbr_update_url = get_aepbr_update_url()
+            if not aepbr_update_url:
+                raise RuntimeError("No AEPBR release found on GitHub. Check your internet connection and restart Blender.")
+            print("AEPBR Update URL: ", aepbr_update_url)
+            response = requests.get(aepbr_update_url, stream=True, timeout=30)
             response.raise_for_status()  # Raise an error for bad status codes
             total_size = int(response.headers.get('content-length', 0))
             downloaded_size = 0
